@@ -5,6 +5,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from tools.analyze_tool import StructuredPaperAnalysis, analyze_single_paper
+from tools.analyze_tool import trim_to_natural_boundary
 
 
 COMPARE_STOP_WORDS = {
@@ -102,7 +103,7 @@ def normalize_compare_text(text: str) -> str:
     return cleaned_text
 
 
-def truncate_compare_text(text: str, max_length: int = 120) -> str:
+def truncate_compare_text(text: str, max_length: int = 220) -> str:
     """将比较结果中的长文本裁剪为适合展示的长度。
 
     输入：
@@ -114,10 +115,7 @@ def truncate_compare_text(text: str, max_length: int = 120) -> str:
         无。
     """
 
-    cleaned_text = normalize_compare_text(text)
-    if len(cleaned_text) <= max_length:
-        return cleaned_text
-    return cleaned_text[:max_length].rstrip() + "..."
+    return trim_to_natural_boundary(normalize_compare_text(text), max_length=max_length)
 
 
 def extract_compare_keywords(text: str) -> list[str]:

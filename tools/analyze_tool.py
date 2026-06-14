@@ -96,6 +96,9 @@ def normalize_analysis_text(text: str) -> str:
     """
 
     cleaned_text = text.replace("\r", "\n")
+    # PDF 英文分栏常把一个句子硬折成多行；先把行内折行合并，避免后续误判为半句。
+    cleaned_text = re.sub(r"(?<=[A-Za-z,;:\)])-\n(?=[A-Za-z])", "", cleaned_text)
+    cleaned_text = re.sub(r"(?<=[a-z0-9,;:\)])\n(?=[a-z(])", " ", cleaned_text)
     cleaned_text = re.sub(r"\n{3,}", "\n\n", cleaned_text)
     cleaned_text = re.sub(r"[ \t]+", " ", cleaned_text)
     return cleaned_text.strip()
@@ -210,13 +213,48 @@ def split_into_sentences(text: str) -> list[str]:
         无。
     """
 
-    raw_sentences = re.split(r"[。！？!?；;\n]+", text)
+    normalized_text = normalize_analysis_text(text)
+    raw_sentences = re.split(r"(?<=[。！？!?；;])\s+|(?<=[.!?])\s+(?=[A-Z0-9(])|\n{2,}", normalized_text)
     sentences: list[str] = []
     for sentence in raw_sentences:
         cleaned_sentence = re.sub(r"\s+", " ", sentence).strip()
         if cleaned_sentence:
             sentences.append(cleaned_sentence)
     return sentences
+
+
+def trim_to_natural_boundary(text: str, max_length: int = 220, min_length: int = 80) -> str:
+    """将文本裁剪到自然标点附近，尽量避免半句输出。
+
+    输入：
+        text: 原始文本。
+        max_length: 最大展示长度。
+        min_length: 允许截断的最短位置。
+    输出：
+        更自然的展示文本。
+    异常：
+        无。
+    """
+
+    cleaned_text = re.sub(r"\s+", " ", text).strip()
+    if len(cleaned_text) <= max_length:
+        return cleaned_text
+
+    boundary_pattern = r"[。！？!?；;.]"
+    boundary_positions = [match.end() for match in re.finditer(boundary_pattern, cleaned_text[: max_length + 1])]
+    valid_positions = [position for position in boundary_positions if position >= min_length]
+    if valid_positions:
+        return cleaned_text[: valid_positions[-1]].rstrip()
+
+    soft_positions = [
+        match.end()
+        for match in re.finditer(r"[,，:：)]\s*", cleaned_text[: max_length + 1])
+        if match.end() >= min_length
+    ]
+    if soft_positions:
+        return cleaned_text[: soft_positions[-1]].rstrip() + "..."
+
+    return cleaned_text[:max_length].rstrip() + "..."
 
 
 def is_reference_like_sentence(sentence: str) -> bool:
@@ -234,6 +272,10 @@ def is_reference_like_sentence(sentence: str) -> bool:
     lowered_sentence = normalized_sentence.lower()
 
     if len(normalized_sentence) < 8:
+        return True
+    # pypdf 对部分英文分栏 PDF 会吞掉词间空格，形成很长的英文粘连串。
+    # 这类文本展示效果很差，规则分析时优先跳过，选择更可读的候选句。
+    if re.search(r"[A-Za-z']{35,}", normalized_sentence):
         return True
     if lowered_sentence.startswith(("doi", "http", "www", "copyright")):
         return True
@@ -342,7 +384,7 @@ def build_field_sentence_pool(merged_text: str, field_name: str) -> list[str]:
     return sentences
 
 
-def truncate_sentence(text: str, max_length: int = 120) -> str:
+def truncate_sentence(text: str, max_length: int = 220) -> str:
     """将过长句子裁剪到适合展示的长度。
 
     输入：
@@ -354,10 +396,7 @@ def truncate_sentence(text: str, max_length: int = 120) -> str:
         无。
     """
 
-    cleaned_text = re.sub(r"\s+", " ", text).strip()
-    if len(cleaned_text) <= max_length:
-        return cleaned_text
-    return cleaned_text[:max_length].rstrip() + "..."
+    return trim_to_natural_boundary(text, max_length=max_length)
 
 
 def deduplicate_sentences(sentences: list[str]) -> list[str]:
@@ -599,5 +638,3 @@ def run_analysis_demo() -> None:
 
 if __name__ == "__main__":
     run_analysis_demo()
-
-

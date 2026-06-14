@@ -1,3 +1,7 @@
-﻿# 本模块作用：定义项目运行所需的最小依赖。
-# pypdf 用于本地解析 PDF 文本，是当前最小论文知识库链路的核心依赖。
+﻿# 本模块作用：定义 CityScholar-Agent 命令行主程序运行所需的最小依赖。
+# pypdf 用于本地解析 PDF 文本，是本地论文知识库链路的核心依赖。
 pypdf>=5.1.0,<6.0.0
+
+# 可选说明：
+# - 大模型问答与 embedding 调用使用 Python 标准库 urllib，无需额外 SDK。
+# - notebooks/ 目录如需重新运行，可按本机环境额外安装 jupyter 与 ipykernel。

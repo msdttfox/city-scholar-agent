@@ -35,6 +35,8 @@ class WorkflowState:
     step_logs: list[str] = field(default_factory=list)
     comparison_text: str = ""
     outline_text: str = ""
+    evidence_sources: list[dict[str, object]] = field(default_factory=list)
+    graph_relations: list[dict[str, object]] = field(default_factory=list)
     export_artifact: ExportArtifact | None = None
 
 
@@ -156,6 +158,8 @@ def export_workflow_result(
     comparison_text: str,
     outline_text: str,
     step_logs: list[str],
+    evidence_sources: list[dict[str, object]] | None = None,
+    graph_relations: list[dict[str, object]] | None = None,
 ) -> ExportArtifact:
     """将工作流结果导出为 Markdown 报告。
 
@@ -166,6 +170,8 @@ def export_workflow_result(
         comparison_text: 比较结果文本。
         outline_text: 提纲结果文本。
         step_logs: 执行日志列表。
+        evidence_sources: 检索证据来源列表。
+        graph_relations: GraphRAG 论文/主题关系列表。
     输出：
         导出结果对象。
     异常：
@@ -178,5 +184,7 @@ def export_workflow_result(
         comparison_text=comparison_text,
         outline_text=outline_text,
         step_logs=step_logs,
+        evidence_sources=evidence_sources or [],
+        graph_relations=graph_relations or [],
     )
     return export_markdown_report(output_dir=output_dir, title=topic, markdown_text=markdown_text)

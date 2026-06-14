@@ -194,11 +194,24 @@ def parse_first_json_object(text: str) -> dict[str, Any] | None:
     except Exception:
         pass
 
-    # 若模型混入解释文本，再兜底提取首个 JSON 对象。
-    match = re.search(r"\{[\s\S]*\}", cleaned_text)
+    # 兼容模型输出 ```json ... ``` 代码块的情况。
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned_text, flags=re.IGNORECASE)
+    candidate_text = fence_match.group(1).strip() if fence_match else cleaned_text
+
+    # 先尝试在候选文本中找到“首个完整花括号对象”。
+    extracted_object = _extract_first_balanced_json_object(candidate_text)
+    if extracted_object is not None:
+        try:
+            parsed_value = json.loads(extracted_object)
+            if isinstance(parsed_value, dict):
+                return parsed_value
+        except Exception:
+            pass
+
+    # 再兜底做一次宽松正则提取，尽量兼容历史输出。
+    match = re.search(r"\{[\s\S]*\}", candidate_text)
     if not match:
         return None
-
     try:
         extracted = json.loads(match.group(0))
         if isinstance(extracted, dict):
@@ -207,3 +220,40 @@ def parse_first_json_object(text: str) -> dict[str, Any] | None:
         return None
     return None
 
+
+def _extract_first_balanced_json_object(text: str) -> str | None:
+    """从文本中提取首个花括号平衡的 JSON 对象字符串。"""
+
+    start_index = -1
+    depth = 0
+    in_string = False
+    is_escaped = False
+
+    for index, char in enumerate(text):
+        if in_string:
+            if is_escaped:
+                is_escaped = False
+                continue
+            if char == "\\":
+                is_escaped = True
+                continue
+            if char == '"':
+                in_string = False
+            continue
+
+        if char == '"':
+            in_string = True
+            continue
+        if char == "{":
+            if depth == 0:
+                start_index = index
+            depth += 1
+            continue
+        if char == "}":
+            if depth == 0:
+                continue
+            depth -= 1
+            if depth == 0 and start_index != -1:
+                return text[start_index : index + 1]
+
+    return None

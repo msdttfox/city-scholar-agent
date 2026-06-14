@@ -56,6 +56,8 @@ def build_workflow_markdown(
     comparison_text: str,
     outline_text: str,
     step_logs: list[str],
+    evidence_sources: list[dict[str, object]] | None = None,
+    graph_relations: list[dict[str, object]] | None = None,
 ) -> str:
     """将第三周工作流结果整理为 Markdown 文本。
 
@@ -65,6 +67,8 @@ def build_workflow_markdown(
         comparison_text: 多篇比较展示文本。
         outline_text: 综述提纲展示文本。
         step_logs: 工作流步骤日志。
+        evidence_sources: 检索证据来源列表。
+        graph_relations: GraphRAG 论文/主题关系列表。
     输出：
         Markdown 格式文本。
     异常：
@@ -95,6 +99,63 @@ def build_workflow_markdown(
     )
     for step_log in step_logs:
         lines.append(f"- {step_log}")
+
+    evidence_sources = evidence_sources or []
+    graph_relations = graph_relations or []
+
+    lines.extend(
+        [
+            "",
+            "## 检索证据链",
+            "",
+        ]
+    )
+    if evidence_sources:
+        for index, source in enumerate(evidence_sources, start=1):
+            page_numbers = source.get("page_numbers", [])
+            if isinstance(page_numbers, list) and page_numbers:
+                page_text = "、".join(str(item) for item in page_numbers)
+            else:
+                page_text = "未知页码"
+            lines.extend(
+                [
+                    f"### 证据 {index}",
+                    "",
+                    f"- 论文：{source.get('file_name', '未知论文')}",
+                    f"- 页码：{page_text}",
+                    f"- 片段编号：{source.get('chunk_id', '未知片段')}",
+                    f"- 相关分数：{source.get('score', '未知')}",
+                    f"- 片段：{source.get('snippet', '')}",
+                    "",
+                ]
+            )
+    else:
+        lines.append("当前工作流未记录检索证据。")
+
+    lines.extend(
+        [
+            "",
+            "## GraphRAG 相关关系",
+            "",
+        ]
+    )
+    if graph_relations:
+        for index, relation in enumerate(graph_relations, start=1):
+            related_papers = relation.get("related_papers", [])
+            if isinstance(related_papers, list) and related_papers:
+                related_text = "；".join(str(item) for item in related_papers)
+            else:
+                related_text = "暂无"
+            lines.extend(
+                [
+                    f"{index}. 主题：{relation.get('theme', '未知主题')}",
+                    f"   - 关联论文：{relation.get('paper', '未知论文')}",
+                    f"   - 同主题论文：{related_text}",
+                    f"   - 关系类型：{relation.get('relation', 'unknown')}",
+                ]
+            )
+    else:
+        lines.append("当前工作流未记录 GraphRAG 关系。")
 
     lines.extend(
         [

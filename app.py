@@ -63,6 +63,11 @@ def show_startup_info(
     print(f"解析成功论文数：{len(knowledge_base.documents)}")
     print(f"可检索片段数：{len(knowledge_base.chunk_records)}")
     print(f"解析失败论文数：{len(knowledge_base.parse_errors)}")
+    if knowledge_base.paper_graph is not None:
+        print(f"GraphRAG 图谱节点数：{len(knowledge_base.paper_graph.nodes)}")
+        print(f"GraphRAG 图谱边数：{len(knowledge_base.paper_graph.edges)}")
+    if knowledge_base.paper_graph_path:
+        print(f"GraphRAG 图谱文件：{knowledge_base.paper_graph_path}")
     print(f"大模型增强：{'已启用' if llm_enabled else '未启用'}")
     if llm_enabled:
         print(f"问答模型：{answer_model}")
@@ -258,6 +263,7 @@ def enhance_analysis_with_llm(
         "你是城市研究领域的论文分析助手。"
         "请仅根据给定论文内容提取结构化结果，不要编造。"
         "输出必须是 JSON 对象。"
+        "禁止输出 Markdown、代码块标记或任何额外解释。"
     )
     user_prompt = (
         "请对以下论文内容进行结构化提取，并严格输出 JSON。"
@@ -277,13 +283,42 @@ def enhance_analysis_with_llm(
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.1,
-            max_tokens=1500,
+            max_tokens=2200,
             response_format={"type": "json_object"},
         )
     except Exception as exc:
         return base_result, f"学术分析大模型调用失败，已回退规则分析：{exc}"
 
     json_data = parse_first_json_object(raw_text)
+    if json_data is None:
+        # 常见失败原因是模型混入解释文本或代码块，重试一次并加强格式约束。
+        retry_user_prompt = (
+            "你上一次返回内容无法被 JSON 解析。"
+            "请重新输出，且必须满足：\n"
+            "1) 只输出一个 JSON 对象\n"
+            "2) 不要包含 ```json、不要包含任何说明文字\n"
+            "3) 字段必须包含：research_question, research_object, methods, data_source, "
+            "key_findings, limitations, implications, evidence_map\n"
+            "4) evidence_map 必须是对象，且上述七个字段都对应字符串数组\n\n"
+            f"论文文件名：{document.file_name}\n"
+            f"文档编号：{document.document_id}\n\n"
+            f"论文内容：\n{llm_input}"
+        )
+        try:
+            retry_text = client.chat(
+                model=model_name,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": retry_user_prompt},
+                ],
+                temperature=0.0,
+                max_tokens=2200,
+                response_format={"type": "json_object"},
+            )
+            json_data = parse_first_json_object(retry_text)
+        except Exception as exc:
+            return base_result, f"学术分析大模型调用失败，已回退规则分析：{exc}"
+
     if json_data is None:
         return base_result, "学术分析大模型输出非 JSON，已回退规则分析。"
 
@@ -330,6 +365,22 @@ def display_answer(result: AgentAnswer) -> None:
         print(f"   相关分数：{source['score']}")
         print(f"   片段内容：{source['snippet']}")
         print(f"   文件路径：{source['source_path']}")
+
+    print("\nGraphRAG 相关关系：")
+    if not result.graph_relations:
+        print("当前没有可展示的论文/主题关系。")
+        return
+
+    for index, relation in enumerate(result.graph_relations, start=1):
+        related_papers = relation.get("related_papers", [])
+        if isinstance(related_papers, list) and related_papers:
+            related_text = "；".join(str(item) for item in related_papers)
+        else:
+            related_text = "暂无"
+        print(f"{index}. 主题：{relation.get('theme', '未知主题')}")
+        print(f"   关联论文：{relation.get('paper', '未知论文')}")
+        print(f"   同主题论文：{related_text}")
+        print(f"   关系类型：{relation.get('relation', 'unknown')}")
 
 
 def display_analysis(result: PaperAnalysisResponse) -> None:
@@ -646,7 +697,7 @@ def main() -> None:
     llm_client = initialize_llm_client(config)
     answer_model = str(config.get("dashscope_answer_model", "qwen-plus"))
     analysis_model = str(config.get("dashscope_analysis_model", "qwen-max"))
-    embedding_model = str(config.get("dashscope_embedding_model", "text-embedding-v3"))
+    embedding_model = str(config.get("dashscope_embedding_model", "text-embedding-v2"))
     embedding_dimensions = int(config.get("dashscope_embedding_dimensions", 128))
 
     agent = CityScholarAgent(raw_papers_dir=config["raw_papers_dir"])

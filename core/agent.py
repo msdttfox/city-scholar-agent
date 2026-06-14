@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from config import OUTPUT_DIR
+from config import OUTPUT_DIR, PROCESSED_DATA_DIR
 from llm_dashscope import DashScopeClient
 # 提示词模块：集中维护回答规则与兜底文案，避免把硬编码文本散落在业务逻辑里。
 from core.prompts import (
@@ -29,6 +29,12 @@ from rag.embedder import (
     is_embedding_index_compatible,
     load_embedding_index,
 )
+from rag.graph import (
+    PaperThemeGraph,
+    build_paper_theme_graph,
+    save_paper_theme_graph,
+    summarize_graph_relations,
+)
 # RAG 基础链路：文件发现 -> PDF 解析 -> 文本切块 -> 关键词检索。
 from rag.loader import list_pdf_files
 from rag.parser import ParsedDocument, parse_pdf_files
@@ -43,6 +49,7 @@ from rag.splitter import build_knowledge_base_records
 from tools.analyze_tool import StructuredPaperAnalysis, analyze_single_paper, format_analysis_result
 from tools.compare_tool import MultiPaperComparison, compare_papers as run_compare_papers, format_comparison_result
 from tools.outline_tool import ReviewOutline, format_review_outline, generate_review_outline
+from tools.log_tool import append_run_log
 
 
 @dataclass
@@ -53,6 +60,8 @@ class KnowledgeBaseState:
     pdf_files: list[str] = field(default_factory=list)  # 扫描到的 PDF 文件路径列表。
     documents: list[ParsedDocument] = field(default_factory=list)  # 成功解析后的文档对象列表。
     chunk_records: list[dict[str, object]] = field(default_factory=list)  # 可直接检索的扁平化切块记录。
+    paper_graph: PaperThemeGraph | None = None  # 论文-主题轻量图谱，用于 GraphRAG 关系展示。
+    paper_graph_path: str = ""  # 图谱本地 JSON 保存路径。
     parse_errors: list[dict[str, str]] = field(default_factory=list)  # 解析失败清单（文件名/路径/错误信息）。
 
 
@@ -65,6 +74,7 @@ class AgentAnswer:
     sources: list[dict[str, object]]  # 来源依据列表（文件、页码、片段、分数等）。
     retrieved_count: int  # 本次问答命中的片段数量。
     used_prompt: str  # 本次问答内部使用的提示词文本（便于调试与教学演示）。
+    graph_relations: list[dict[str, object]] = field(default_factory=list)  # GraphRAG 相关论文/主题关系。
 
 
 @dataclass
@@ -154,6 +164,7 @@ class CityScholarAgent:
         self.embedding_client: DashScopeClient | None = None
         self.embedding_model_name: str = ""
         self.embedding_dimensions: int = 0
+        self.last_retrieval_mode: str = "keyword"
 
     def build_knowledge_base(self) -> KnowledgeBaseState:
         """根据本地 PDF 构建最小知识库。
@@ -175,12 +186,19 @@ class CityScholarAgent:
             chunk_size=self.chunk_size,
             chunk_overlap=self.chunk_overlap,
         )
+        paper_graph = build_paper_theme_graph(documents)
+        paper_graph_path = save_paper_theme_graph(
+            paper_graph,
+            PROCESSED_DATA_DIR / "paper_theme_graph.json",
+        )
 
         self.knowledge_base = KnowledgeBaseState(
             raw_papers_dir=str(self.raw_papers_dir),
             pdf_files=[str(path) for path in pdf_paths],
             documents=documents,
             chunk_records=chunk_records,
+            paper_graph=paper_graph,
+            paper_graph_path=str(paper_graph_path),
             parse_errors=parse_errors,
         )
         return self.knowledge_base
@@ -340,12 +358,24 @@ class CityScholarAgent:
 
         model_answer = synthesize_answer(cleaned_question, retrieved_chunks)
         sources = build_source_entries(retrieved_chunks)
+        graph_relations = summarize_graph_relations(
+            question=cleaned_question,
+            retrieved_chunks=retrieved_chunks,
+            graph=knowledge_base.paper_graph,
+        )
+        self.log_answer_event(
+            question=cleaned_question,
+            retrieved_chunks=retrieved_chunks,
+            sources=sources,
+            graph_relations=graph_relations,
+        )
         return AgentAnswer(
             question=cleaned_question,
             model_answer=model_answer,
             sources=sources,
             retrieved_count=len(retrieved_chunks),
             used_prompt=used_prompt,
+            graph_relations=graph_relations,
         )
 
     def retrieve_chunks_for_question(
@@ -376,6 +406,7 @@ class CityScholarAgent:
                     texts=[question],
                     dimensions=self.embedding_dimensions,
                 )[0]
+                self.last_retrieval_mode = "hybrid"
                 return retrieve_relevant_chunks_hybrid(
                     question=question,
                     chunk_records=chunk_records,
@@ -385,13 +416,54 @@ class CityScholarAgent:
                 )
             except Exception:
                 # 向量检索失败时回退关键词检索，保证问答流程不中断。
+                self.last_retrieval_mode = "keyword_fallback"
                 pass
 
+        self.last_retrieval_mode = "keyword"
         return retrieve_relevant_chunks(
             question=question,
             chunk_records=chunk_records,
             top_k=self.top_k,
         )
+
+    def log_answer_event(
+        self,
+        *,
+        question: str,
+        retrieved_chunks: list[RetrievedChunk],
+        sources: list[dict[str, object]],
+        graph_relations: list[dict[str, object]],
+    ) -> None:
+        """记录一次问答事件的基础评估日志。
+
+        输入：
+            question: 用户问题。
+            retrieved_chunks: 检索命中的文本块。
+            sources: 展示给用户的来源依据。
+            graph_relations: GraphRAG 相关关系。
+        输出：
+            无。
+        异常：
+            日志写入失败时内部吞掉异常，不影响主流程。
+        """
+
+        try:
+            append_run_log(
+                OUTPUT_DIR,
+                "answer",
+                {
+                    "question": question,
+                    "retrieval_mode": self.last_retrieval_mode,
+                    "retrieved_count": len(retrieved_chunks),
+                    "source_files": [str(source.get("file_name", "")) for source in sources],
+                    "source_pages": [source.get("page_numbers", []) for source in sources],
+                    "graph_relation_count": len(graph_relations),
+                    "graph_themes": [str(item.get("theme", "")) for item in graph_relations],
+                    "used_embedding_index": self.embedding_index is not None,
+                },
+            )
+        except Exception:
+            pass
 
     def prepare_embedding_index(
         self,
@@ -662,6 +734,18 @@ class CityScholarAgent:
         state.selected_papers = [document.file_name for document in documents]
         state.step_logs.append(f"步骤 1：已选中 {len(documents)} 篇论文。")
 
+        evidence_chunks = self.retrieve_chunks_for_question(cleaned_topic, knowledge_base.chunk_records)
+        state.evidence_sources = build_source_entries(evidence_chunks, max_sources=5)
+        state.graph_relations = summarize_graph_relations(
+            question=cleaned_topic,
+            retrieved_chunks=evidence_chunks,
+            graph=knowledge_base.paper_graph,
+            max_items=6,
+        )
+        state.step_logs.append(
+            f"步骤 1.5：已记录 {len(state.evidence_sources)} 条检索证据和 {len(state.graph_relations)} 条 GraphRAG 关系。"
+        )
+
         comparison_result = self.compare_papers(
             targets=[document.document_id for document in documents],
             topic_hint=cleaned_topic,
@@ -685,10 +769,13 @@ class CityScholarAgent:
             comparison_text=state.comparison_text,
             outline_text=state.outline_text,
             step_logs=state.step_logs,
+            evidence_sources=state.evidence_sources,
+            graph_relations=state.graph_relations,
         )
         mark_step_status(plan, "export_markdown", "completed")
         state.export_artifact = artifact
         state.step_logs.append(f"步骤 4：已导出 Markdown 报告到 {artifact.output_path}")
+        self.log_workflow_event(cleaned_topic, state)
 
         workflow_result = WorkflowRunResult(
             status_message=f"已完成主题“{cleaned_topic}”的最小多步工作流。",
@@ -704,6 +791,34 @@ class CityScholarAgent:
             workflow_result=workflow_result,
             formatted_output=workflow_result.formatted_output,
         )
+
+    def log_workflow_event(self, topic: str, state: WorkflowState) -> None:
+        """记录一次工作流执行事件。
+
+        输入：
+            topic: 工作流主题。
+            state: 工作流状态。
+        输出：
+            无。
+        异常：
+            日志写入失败时内部吞掉异常，不影响主流程。
+        """
+
+        try:
+            append_run_log(
+                OUTPUT_DIR,
+                "workflow",
+                {
+                    "topic": topic,
+                    "selected_papers": state.selected_papers,
+                    "evidence_count": len(state.evidence_sources),
+                    "graph_relation_count": len(state.graph_relations),
+                    "export_path": state.export_artifact.output_path if state.export_artifact else "",
+                    "step_logs": state.step_logs,
+                },
+            )
+        except Exception:
+            pass
 
 
 def split_text_into_sentences(text: str) -> list[str]:
@@ -983,4 +1098,3 @@ def run_agent_demo() -> None:
 
 if __name__ == "__main__":
     run_agent_demo()
-

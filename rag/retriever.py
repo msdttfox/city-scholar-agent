@@ -37,6 +37,27 @@ COMMON_STOP_WORDS = {
     "which",
 }
 
+CHINESE_QUERY_EXPANSIONS = {
+    "城市韧性": ["urban resilience", "resilience"],
+    "韧性": ["resilience"],
+    "城市安全": ["urban safety", "safety"],
+    "安全感知": ["safety perception"],
+    "城市治理": ["urban governance", "governance"],
+    "城市规划": ["urban planning", "planning"],
+    "城市研究": ["urban studies", "urban research"],
+    "城市群": ["urban agglomeration", "urban agglomerations"],
+    "城市更新": ["urban renewal"],
+    "公共服务": ["public service", "public services"],
+    "可达性": ["accessibility"],
+    "碳排放": ["carbon emissions"],
+    "空间结构": ["spatial structure"],
+    "综述": ["review", "systematic review"],
+    "论文": ["paper", "article", "study"],
+    "方法": ["method", "methods"],
+    "数据": ["data", "dataset"],
+    "结论": ["finding", "findings", "conclusion"],
+}
+
 
 @dataclass
 class RetrievedChunk:
@@ -91,6 +112,24 @@ def deduplicate_terms(terms: list[str]) -> list[str]:
     return unique_terms
 
 
+def expand_cross_lingual_terms(text: str) -> list[str]:
+    """根据常见城市研究中文词扩展英文检索词。
+
+    输入：
+        text: 用户问题文本。
+    输出：
+        英文扩展检索词列表。
+    异常：
+        无。
+    """
+
+    expanded_terms: list[str] = []
+    for chinese_term, english_terms in CHINESE_QUERY_EXPANSIONS.items():
+        if chinese_term in text:
+            expanded_terms.extend(english_terms)
+    return expanded_terms
+
+
 def extract_search_terms(text: str) -> list[str]:
     """从问题文本中提取适合最小检索的关键词。
 
@@ -110,6 +149,8 @@ def extract_search_terms(text: str) -> list[str]:
     for term in english_terms:
         if term not in COMMON_STOP_WORDS:
             terms.append(term)
+
+    terms.extend(expand_cross_lingual_terms(text))
 
     for phrase in chinese_phrases:
         if phrase not in COMMON_STOP_WORDS:

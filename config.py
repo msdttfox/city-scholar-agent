@@ -20,7 +20,7 @@ DASHSCOPE_BASE_URL = os.getenv(
 # 按场景分配模型：问答优先性价比，结构化分析优先准确性。
 DASHSCOPE_ANSWER_MODEL = os.getenv("DASHSCOPE_ANSWER_MODEL", "qwen-plus").strip()
 DASHSCOPE_ANALYSIS_MODEL = os.getenv("DASHSCOPE_ANALYSIS_MODEL", "qwen-max").strip()
-DASHSCOPE_EMBEDDING_MODEL = os.getenv("DASHSCOPE_EMBEDDING_MODEL", "text-embedding-v3").strip()
+DASHSCOPE_EMBEDDING_MODEL = os.getenv("DASHSCOPE_EMBEDDING_MODEL", "text-embedding-v2").strip()
 
 
 def _read_int_env(name: str, default_value: int) -> int:
